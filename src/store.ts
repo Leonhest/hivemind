@@ -52,6 +52,11 @@ export function readState(repo: Repo): State {
   return readJson(statePath(repo), EMPTY);
 }
 
+/** Replace the local cache under the store lock (compaction). */
+export function writeState(repo: Repo, state: State): void {
+  writeJsonAtomic(statePath(repo), state);
+}
+
 /** Ops come from other people's refs: drop anything malformed rather than trusting it. */
 function isOp(v: any): v is Op {
   return (
@@ -80,7 +85,8 @@ export function rebuild(repo: Repo): State {
     const refs = readRefs(repo);
     if (JSON.stringify(refs) === JSON.stringify(state.refs)) return state;
 
-    const known = new Set(state.ops.map((o) => o.id));
+    // Ops compaction dropped count as known: a teammate's rewritten log must not bring them back.
+    const known = new Set([...state.ops.map((o) => o.id), ...(state.dropped ?? [])]);
     const read = new Set(state.blobs ?? []);
     const fresh = new Map<string, Op>();
     // Only blobs not seen before: with one file per write, a ref that moved adds a few small files.
@@ -92,7 +98,8 @@ export function rebuild(repo: Repo): State {
     }
     let seq = state.seq;
     const added: StoredOp[] = [...fresh.values()].sort(compareOps).map((op) => ({ ...op, seq: ++seq }));
-    const next: State = { seq, ops: [...state.ops, ...added], refs, blobs: [...read] };
+    const lamport = added.reduce((m, o) => Math.max(m, o.lamport), state.lamport ?? 0);
+    const next: State = { ...state, seq, ops: [...state.ops, ...added], refs, blobs: [...read], lamport };
     writeJsonAtomic(statePath(repo), next);
     return next;
   });
@@ -153,7 +160,7 @@ export interface NewOp {
 export function writeOps(repo: Repo, inputs: NewOp[]): Op[] {
   const written = withLock(repo, () => {
     const state = readState(repo);
-    let lamport = state.ops.reduce((m, o) => Math.max(m, o.lamport), 0);
+    let lamport = state.ops.reduce((m, o) => Math.max(m, o.lamport), state.lamport ?? 0);
     const ops: Op[] = inputs.map((i) => ({
       id: `${Date.now().toString(36)}${randomBytes(4).toString('hex')}`,
       member: repo.memberId,

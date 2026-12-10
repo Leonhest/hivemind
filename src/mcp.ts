@@ -13,7 +13,7 @@ import { findRepo, samePerson, type Repo } from './git.js';
 import { readState, touchActivity, writeOps, type NewOp } from './store.js';
 import { PUBLIC_NOTICE, readVisibility } from './visibility.js';
 
-const VERSION = '0.1.14';
+const VERSION = '0.1.15';
 
 type Reply = { content: { type: 'text'; text: string }[]; isError?: boolean };
 const text = (t: string, isError = false): Reply => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) });
@@ -216,7 +216,7 @@ export async function runMcp(): Promise<void> {
     'contract_publish',
     {
       description:
-        'Publish or change something other agents build against: an API route and its request/response shape, a DB schema, a shared type, an env var, or file ownership. Set breaking=true if existing consumers must change. If it supersedes an existing contract under another key, pass replaces.',
+        "Publish or change something other members' work builds against: an API route and its request/response shape, a DB schema, a shared type, an env var, or file ownership. Not flags of your own scripts. The spec is the shape only (names, fields, types, defaults): rollout state such as PR numbers, commits or 'not deployed yet' goes in note_add. Set breaking=true if existing consumers must change. If it supersedes an existing contract under another key, pass replaces.",
       inputSchema: {
         key: z.string().describe('Stable name, e.g. "POST /api/login" or "User"'),
         spec: z.string().describe('The concrete shape, e.g. "{ id: uuid, email: string }"'),
@@ -233,7 +233,7 @@ export async function runMcp(): Promise<void> {
     'decision_log',
     {
       description:
-        'Record a project decision teammates should follow (library choice, convention, architecture). If it overturns an earlier decision, pass replaces so the old one is removed instead of contradicting it.',
+        "Record a decision teammates must follow (library choice, convention, architecture, a rule protecting something everyone uses). Not your own experiment protocol or working preferences, and not something the repo's AGENTS.md, skills or READMEs already say. The plan keeps about 15 decisions, so prefer updating a related one. If it overturns an earlier decision, pass replaces so the old one is removed instead of contradicting it.",
       inputSchema: { key: z.string(), text: z.string(), rationale: z.string().optional(), replaces: REPLACES },
     },
     async ({ key, text: t, rationale, replaces }) =>
@@ -340,21 +340,22 @@ export async function runMcp(): Promise<void> {
     'plan_tidy',
     {
       description:
-        'Find plan entries that are finished, duplicated or outdated (tasks the commits show done, superseded images/deployments, contracts that are only internal details, decisions that are really status). Returns proposals; pass apply=true to apply them. Takes ~20s.',
+        "Find plan entries that are finished, duplicated or outdated (tasks the commits show done, superseded images/deployments, contracts that are only internal details, decisions that are really status, one person's own rules, rules the repo's AGENTS.md/skills/READMEs already state), and bring contracts and decisions under budget (about 15 each). Returns proposals; pass apply=true to apply them. Takes ~30s.",
       inputSchema: { apply: z.boolean().optional() },
     },
     async ({ apply }) => {
       const r = repo();
       if (!r) return text(NOT_A_REPO, true);
-      const { proposeTidy, proposalOps, formatProposals } = await import('./tidy.js');
+      const { proposeTidy, proposalOps, formatProposals, budgetSummary } = await import('./tidy.js');
       try {
         const proposals = await proposeTidy(r);
+        const summary = budgetSummary(r, proposals);
         if (apply && proposals.length) {
           writeOps(r, proposalOps(r, proposals));
           ensureDaemon(r);
-          return text(`Applied ${proposals.length} changes:\n${formatProposals(proposals)}`);
+          return text(`Applied ${proposals.length} changes:\n${formatProposals(proposals)}\n${summary}`);
         }
-        return text(`${formatProposals(proposals)}${proposals.length ? '\n\nCall again with apply=true to apply.' : ''}`);
+        return text(`${formatProposals(proposals)}\n${summary}${proposals.length ? '\n\nCall again with apply=true to apply.' : ''}`);
       } catch (err) {
         return text(`Tidy failed: ${(err as Error).message}`, true);
       }

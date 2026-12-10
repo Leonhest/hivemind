@@ -42,4 +42,10 @@ export interface State {
   refs: Record<string, string>;
   /** Log file blobs already read (per-write files never change, so each is read once). */
   blobs?: string[];
+  /** Highest lamport ever seen, kept when compaction drops ops, so new writes still order after everything. */
+  lamport?: number;
+  /** Ids of ops compaction dropped: never re-added when a teammate's log is re-read. */
+  dropped?: string[];
+  /** When this cache was last compacted. */
+  compactedAt?: number;
 }

@@ -94,7 +94,7 @@ describe('plan summary', () => {
     const many = [...Array.from({ length: 30 }, (_, i) => op({ kind: 'decision', key: `d${i}`, data: { text: `decision ${i}` } })), op({ kind: 'task', key: 't', data: { title: 'Visible task', status: 'doing' } })];
     const s = formatSummary(many, { now: NOW, compact: true, maxChars: 4000 });
     expect(s).toContain('Visible task');
-    expect(s).toContain('… 20 more (plan_get kind=decision)');
+    expect(s).toContain('… 22 more (plan_get kind=decision)');
   });
 });
 

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { formatDiff, formatSummary } from './core/format.js';
 import { reduce } from './core/plan.js';
+import type { Op } from './core/types.js';
 import { ensureDaemon, readSyncStatus } from './daemon.js';
 import { isExtracting, lastReviewed, spawnExtract } from './extract.js';
 import { FETCH_REFSPEC, findRepo, samePerson, type Repo } from './git.js';
@@ -85,10 +86,10 @@ const INTRO = `[hivemind] This repo shares a live plan with teammates' coding ag
 The plan is for coordinating with teammates, not a log of your work: only what someone else needs to know or act on belongs in it. Your own progress goes on your task (task_update), nowhere else.
 For anything other agents build against — API routes, schemas, shared types, file ownership — or project-wide decisions, publish it right away with the hivemind MCP tools (contract_publish, decision_log, task_claim, task_update) so teammates don't wait. Mark incompatible contract changes breaking=true.
 When the user asks you to plan or split up work, record the plan in hivemind: goal_set for goals, contract_publish for the interfaces between pieces, decision_log for choices, and task_add for the tasks (unassigned unless the user says who does what) so teammates can claim them.
-Use note_add only for state a teammate needs (a shared machine is busy, something was deployed, a result they will use); notes expire after 7 days. Decisions are only choices the team must follow. Never put credentials, personal details or unfixed security issues in the plan.`;
+Use note_add only for state a teammate needs (a shared machine is busy, something was deployed, a result they will use); notes expire after 7 days. Contracts are shapes (rollout status goes in a note). Decisions are only choices teammates must follow, not your own working rules or what AGENTS.md already says; the plan keeps about 15 of each. Never put credentials, personal details or unfixed security issues in the plan.`;
 
-// ~1,500 tokens, sent once per session. Every section is guaranteed a few lines within it.
-const SUMMARY_CHARS = 6000;
+// ~2,000 tokens, sent once per session. Every section is guaranteed a few lines within it.
+const SUMMARY_CHARS = 8000;
 
 /** Op ids returned by our own MCP tools, e.g. "[op:abc123]". */
 function ownOpIds(input: HookInput): string[] {
@@ -153,12 +154,25 @@ function firstSync(repo: Repo): void {
   } catch {}
 }
 
-function startSession(repo: Repo, sessionId: string): string {
+/** Where this agent works: its directory in the repo, and the areas of its member's open tasks. */
+export function sessionFocus(repo: Repo, ops: Op[], cwd?: string): string[] {
+  const focus: string[] = [];
+  const rel = cwd ? path.relative(repo.root, path.resolve(cwd)) : '';
+  if (rel && !rel.startsWith('..')) focus.push(rel);
+  for (const e of reduce(ops).values()) {
+    if (e.kind !== 'task' || e.status !== 'open' || e.data.status === 'done' || !samePerson(e.data.owner, repo.memberId)) continue;
+    if (Array.isArray(e.data.areas)) for (const a of e.data.areas) if (typeof a === 'string') focus.push(a);
+  }
+  return [...new Set(focus)];
+}
+
+function startSession(repo: Repo, sessionId: string, cwd?: string): string {
   firstSync(repo);
   const state = readState(repo);
   saveSession(repo, sessionId, { lastSeq: state.seq, ownOps: [], touched: [], startedAt: Date.now() });
   const notice = readVisibility(repo)?.public ? `\n${PUBLIC_NOTICE}` : '';
-  return `${INTRO}${notice}\n\nCurrent shared plan (you are ${repo.memberId}):\n${formatSummary(state.ops, { maxChars: SUMMARY_CHARS, compact: true })}`;
+  const focus = sessionFocus(repo, state.ops, cwd);
+  return `${INTRO}${notice}\n\nCurrent shared plan (you are ${repo.memberId}):\n${formatSummary(state.ops, { maxChars: SUMMARY_CHARS, compact: true, focus })}`;
 }
 
 /** Returns the text to inject into the agent's context, or '' for nothing. */
@@ -174,7 +188,7 @@ export function handleEvent(repo: Repo, input: HookInput, agent = 'claude'): str
     return '';
   }
   if (event === 'SessionStart' || !existing) {
-    const context = startSession(repo, sessionId);
+    const context = startSession(repo, sessionId, input.cwd);
     return event === 'Stop' ? '' : context;
   }
   const session: Session = existing;

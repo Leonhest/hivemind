@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FETCH_REFSPEC, REMOTE_PREFIX, git, gitAsync, isAncestor, isEnabled, tryGit, type Repo } from './git.js';
 import { log } from './log.js';
+import { maybeCompact } from './compact.js';
 import { closeMergedTasks } from './merged.js';
 import { lastActivity, rebuild, recoverOwnLog } from './store.js';
 import { refreshVisibility } from './visibility.js';
@@ -148,6 +149,7 @@ export async function runDaemon(repo: Repo): Promise<void> {
     if (Date.now() - lastMergedCheck > MERGED_CHECK_MS) {
       lastMergedCheck = Date.now();
       void closeMergedTasks(repo);
+      maybeCompact(repo);
     }
     const idleFor = Date.now() - lastActivity(repo);
     if (idleFor > EXIT_AFTER_IDLE_MS) {

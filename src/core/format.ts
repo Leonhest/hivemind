@@ -71,8 +71,16 @@ const isOpenGoalAlt = (e: Entry, open: Set<string>): Entry =>
 
 export interface SummaryOptions {
   maxChars?: number;
-  /** Session-start view: active things first, capped per section so nothing important is cut. */
+  /**
+   * Session-start view: active things first, capped per section. Contracts and decisions are
+   * shown whole (few of them, ranked by relevance) rather than many cut short.
+   */
   compact?: boolean;
+  /**
+   * Repo paths the agent is working in (its cwd, its tasks' areas, files it touched). Contracts,
+   * decisions and questions about these come first.
+   */
+  focus?: string[];
   /** Only this kind (plan_get kind=…); shows everything of that kind, including finished tasks and old notes. */
   kind?: Kind;
   now?: number;
@@ -84,7 +92,7 @@ export interface SummaryOptions {
  * (they stay in the history and in plan_get kind=task / notebook_get).
  */
 export function formatSummary(ops: Op[], opts: SummaryOptions = {}): string {
-  const { maxChars = Infinity, compact = false, kind, now = Date.now() } = opts;
+  const { maxChars = Infinity, compact = false, kind, now = Date.now(), focus = [] } = opts;
   const all = [...reduce(ops).values()].filter((e) => e.status === 'open');
   const openGoals = new Set(all.filter((e) => e.kind === 'goal').map((e) => e.key));
   const entries = all.map((e) => isOpenGoalAlt(e, openGoals)).filter((e) => !kind || e.kind === kind);
@@ -92,22 +100,24 @@ export function formatSummary(ops: Op[], opts: SummaryOptions = {}): string {
 
   const recent = (e: Entry) => now - e.updatedAt < DAY;
   const byRecency = (a: Entry, b: Entry) => b.updatedAt - a.updatedAt;
+  const byRelevance = (a: Entry, b: Entry) => relevance(b.data.areas, focus) - relevance(a.data.areas, focus) || byRecency(a, b);
   const of = (k: Kind) => entries.filter((e) => e.kind === k);
   const tasks = of('task')
     .filter((e) => kind === 'task' || e.data.status !== 'done' || recent(e))
     .sort((a, b) => (TASK_ORDER[String(a.data.status ?? 'todo')] ?? 2) - (TASK_ORDER[String(b.data.status ?? 'todo')] ?? 2) || byRecency(a, b));
   const notes = of('note').filter((e) => (kind === 'note' ? !isExpiredNote(e, now) : recent(e))).sort(byRecency);
 
-  // [title, items, cap, guaranteed lines in the compact view, render]
-  const sections: [string, Entry[], number, number, (e: Entry) => string][] = [
-    ['Goals', of('goal').sort(byRecency), 5, 5, describeEntry],
-    ['Tasks', tasks, 12, 6, (e) => describeEntry(e) + staleMark(e, now)],
-    ['Contracts (shared APIs, schemas, types)', of('contract').sort(byRecency), 8, 3, describeEntry],
-    ['Decisions', of('decision').sort(byRecency), 10, 4, describeEntry],
-    ['Open questions', of('question').sort(byRecency), 6, 3, describeEntry],
-    [kind === 'note' ? 'Notebook' : 'Notebook (last 24h)', notes, 6, 3, (e) => `${ago(e.updatedAt, now)}: ${describeEntry(e)}`],
+  // [title, items, cap, guaranteed lines in the compact view, longest line in the compact view, render]
+  // Tasks and notes are many and skimmed; contracts and decisions are few and must be read whole.
+  const sections: [string, Entry[], number, number, number, (e: Entry) => string][] = [
+    ['Goals', of('goal').sort(byRecency), 5, 5, 300, describeEntry],
+    ['Tasks', tasks, 12, 6, 150, (e) => describeEntry(e) + staleMark(e, now)],
+    ['Contracts (shared APIs, schemas, types)', of('contract').sort(byRelevance), 8, 3, 700, describeEntry],
+    ['Decisions', of('decision').sort(byRelevance), 8, 3, 600, describeEntry],
+    ['Open questions', of('question').sort(byRelevance), 6, 2, 300, describeEntry],
+    [kind === 'note' ? 'Notebook' : 'Notebook (last 24h)', notes, 6, 3, 150, (e) => `${ago(e.updatedAt, now)}: ${describeEntry(e)}`],
   ];
-  const line = (render: (e: Entry) => string, e: Entry) => `- ${clip(render(e), compact ? 150 : 400)}`;
+  const line = (render: (e: Entry) => string, e: Entry, max: number) => `- ${clip(render(e), compact ? max : 1000)}`;
 
   const header: string[] = [];
   const warning = competingWarning(competingGoals(entries));
@@ -125,24 +135,24 @@ export function formatSummary(ops: Op[], opts: SummaryOptions = {}): string {
   if (compact && Number.isFinite(maxChars)) {
     const size = () =>
       [...header, ...footer].reduce((n, l) => n + l.length + 1, 0) +
-      sections.reduce((n, [title, items, , , render], i) => {
+      sections.reduce((n, [title, items, , , max, render], i) => {
         if (!items.length) return n;
-        const body = items.slice(0, shown[i]).reduce((m, e) => m + line(render, e).length + 1, 0);
+        const body = items.slice(0, shown[i]).reduce((m, e) => m + line(render, e, max).length + 1, 0);
         return n + title.length + 4 + body + (shown[i] < items.length ? 40 : 0);
       }, 0);
     for (let i = 0; i < sections.length; i++) {
-      const [, items, cap, , render] = sections[i];
-      while (shown[i] < Math.min(items.length, cap) && size() + line(render, items[shown[i]]).length + 1 <= maxChars) shown[i]++;
+      const [, items, cap, , max, render] = sections[i];
+      while (shown[i] < Math.min(items.length, cap) && size() + line(render, items[shown[i]], max).length + 1 <= maxChars) shown[i]++;
     }
   } else if (compact) {
     sections.forEach(([, items, cap], i) => (shown[i] = Math.min(items.length, cap)));
   }
 
   const lines = [...header];
-  sections.forEach(([title, items, , , render], i) => {
+  sections.forEach(([title, items, , , max, render], i) => {
     if (!items.length) return;
     lines.push(`## ${title}`);
-    for (const e of items.slice(0, shown[i])) lines.push(line(render, e));
+    for (const e of items.slice(0, shown[i])) lines.push(line(render, e, max));
     if (shown[i] < items.length) lines.push(`- … ${items.length - shown[i]} more (${items[0].kind === 'note' ? 'notebook_get' : `plan_get kind=${items[0].kind}`})`);
   });
   lines.push(...footer);
@@ -173,6 +183,27 @@ export interface DiffOptions {
   /** Repo-relative paths this agent has touched, for relevance. */
   touched?: string[];
   maxChars?: number;
+}
+
+/**
+ * How closely an entry's areas match the paths an agent works in: the number of shared leading
+ * path segments of the best pair where one contains the other (0 = unrelated).
+ * "edge/jetson/api/ooz" vs focus "edge/jetson/api/ooz/runner.py" → 4; vs "edge/" → 1.
+ */
+export function relevance(areas: unknown, focus: string[]): number {
+  if (!Array.isArray(areas) || !focus.length) return 0;
+  const segs = (p: string) => p.replace(/^\.\//, '').split('/').filter(Boolean);
+  let best = 0;
+  for (const a of areas) {
+    if (typeof a !== 'string') continue;
+    const sa = segs(a);
+    for (const f of focus) {
+      const sf = segs(f);
+      const n = Math.min(sa.length, sf.length);
+      if (n && sa.slice(0, n).join('/') === sf.slice(0, n).join('/')) best = Math.max(best, n);
+    }
+  }
+  return best;
 }
 
 export function overlaps(areas: unknown, touched: string[]): boolean {

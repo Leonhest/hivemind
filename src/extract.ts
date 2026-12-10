@@ -8,6 +8,8 @@ import { KINDS, type Entry, type Kind } from './core/types.js';
 import { personOf, samePerson, tryGit, type Repo } from './git.js';
 import { log } from './log.js';
 import { loadSession, readState, writeOps, type NewOp } from './store.js';
+import { reachContext, teamReach, type ReachContext } from './reach.js';
+import { splitStatus, statusNoteKey } from './status.js';
 import { isSubstantive, renderTranscript } from './transcript.js';
 
 const MIN_CONFIDENCE = 0.7;
@@ -18,8 +20,10 @@ export const SYSTEM_PROMPT = `You maintain a shared plan for a team of coding ag
 
 Entry kinds:
 - task: what this agent is working on (from the user's request), notable progress, completion, or being blocked. status: todo | doing | done | blocked.
-- contract: an interface OTHER people's work depends on across a boundary: HTTP/API routes and their request/response shapes, database schemas, env vars, CLI flags, event/message formats, types shared between separately-built parts, file/module ownership. spec must be concrete. breaking=true only if it changes an existing contract incompatibly. NOT contracts: a component's props, an internal function's signature, i18n strings, CSS, test setup, or anything only used inside the module that defines it.
-- decision (only project-wide; not how one function or screen works internally; only when the user or team actually decided it, not the agent's own implementation choices): a CHOICE the team must keep following (a library, a convention, an architecture, a rule like "never bulk-copy over the store uplink"), with rationale if stated. Not a fact about the current state.
+- contract: an interface OTHER people's work depends on across a boundary: HTTP/API routes and their request/response shapes, database schemas, env vars, CLI flags, event/message formats, types shared between separately-built parts, file/module ownership. spec must be concrete. breaking=true only if it changes an existing contract incompatibly. NOT contracts: a component's props, an internal function's signature, i18n strings, CSS, test setup, or anything only used inside the module that defines it. NOT contracts either: flags of this person's own research or experiment scripts, and data layouts only this person reads.
+  A spec is the SHAPE only: names, fields, types, defaults, meaning. Never where the work stands: no PR numbers, commit hashes, "merged", "pending rollout", "not deployed", "live in v1.2", "local commit". Put that in status_note instead (it goes to the notebook).
+- decision (only project-wide; not how one function or screen works internally; only when the user or team actually decided it, not the agent's own implementation choices): a CHOICE the team must keep following (a library, a convention, an architecture, a rule like "never bulk-copy over the store uplink"), with rationale if stated. Not a fact about the current state. NOT decisions: this person's own experiment protocol, how they evaluate their own work, their working preferences, or rules for how their agent should behave.
+- Every contract and decision must affect another member's work. It is only recorded when another member works in its areas or has mentioned it, or when guards_shared is true: it protects something other members also use (a production device, a shared machine or network link, a shared dataset, label set or held-out split, the release process). guards_shared is false for anything about this person's own experiments, tools or habits.
 - question: an open question that needs input from OTHER team members. Not the agent waiting for its own user's go-ahead, and not something the agent will find out itself. If the transcript answers or resolves an existing open question, emit it with its exact key and the answer in "answer" (it is then closed).
 
 The plan is for coordinating with teammates, not a log of the agent's work. State and findings ("dev-2 is busy", "precision is 0.82", "image built locally") are NOT plan entries: leave them out (agents publish those to the notebook themselves when teammates need them). "We use Postgres" / "Don't deploy on Fridays" → decision.
@@ -51,7 +55,7 @@ export const SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['kind', 'key', 'title', 'status', 'spec', 'breaking', 'text', 'rationale', 'answer', 'areas', 'replaces', 'confidence', 'evidence'],
+        required: ['kind', 'key', 'title', 'status', 'spec', 'breaking', 'text', 'rationale', 'answer', 'areas', 'replaces', 'status_note', 'guards_shared', 'confidence', 'evidence'],
         properties: {
           kind: { type: 'string', enum: KINDS.filter((k) => k !== 'goal' && k !== 'note') },
           key: { type: 'string' },
@@ -64,6 +68,8 @@ export const SCHEMA = {
           answer: nullable('string'),
           areas: { type: ['array', 'null'], items: { type: 'string' } },
           replaces: { type: ['array', 'null'], items: { type: 'string' } },
+          status_note: nullable('string'),
+          guards_shared: nullable('boolean'),
           confidence: { type: 'number' },
           evidence: { type: 'string' },
         },
@@ -84,6 +90,10 @@ export interface Extracted {
   answer?: string | null;
   areas?: string[] | null;
   replaces?: string[] | null;
+  /** Rollout/commit state of a contract: goes to the notebook, never into spec. */
+  status_note?: string | null;
+  /** Protects something other members use (production devices, shared machines, shared data). */
+  guards_shared?: boolean | null;
   confidence: number;
   evidence: string;
 }
@@ -250,13 +260,22 @@ export function isSoloRepo(repo: Repo): boolean {
   return people.size <= 1;
 }
 
-export function toOps(extracted: Extracted[], repo: Repo, agentId: string): NewOp[] {
-  const entries = reduce(readState(repo).ops);
+export interface ToOpsOptions {
+  /** Called for each candidate dropped by the cross-member test. */
+  onDrop?: (e: Extracted, why: string) => void;
+}
+
+export function toOps(extracted: Extracted[], repo: Repo, agentId: string, opts: ToOpsOptions = {}): NewOp[] {
+  const allOps = readState(repo).ops;
+  const entries = reduce(allOps);
+  let reach: ReachContext | null = null;
   const ops: NewOp[] = [];
   // Solo repos keep only task status: contracts, decisions and questions coordinate with other people.
   const solo = isSoloRepo(repo);
+  const statusNotes: NewOp[] = [];
   for (const e of extracted) {
-    if (e?.kind === 'note') continue; // notes are only written on purpose, with note_add
+    const statusNotesBefore = statusNotes.length;
+    if (e?.kind === 'note') continue; // notes are written on purpose, with note_add (and contract status, below)
     if (solo && e?.kind !== 'task') continue;
     if (!e || typeof e.key !== 'string' || !e.key.trim() || !(e.confidence >= MIN_CONFIDENCE)) continue;
     let data: Record<string, unknown>;
@@ -268,7 +287,11 @@ export function toOps(extracted: Extracted[], repo: Repo, agentId: string): NewO
         if (!e.spec) continue;
         // Only a change to an existing contract can break anyone.
         const exists = entries.get(entryId({ kind: 'contract', key: e.key }))?.status === 'open';
-        data = { spec: e.spec, breaking: exists && e.breaking === true };
+        // Shape stays in the contract; where the work stands goes to the notebook.
+        const { shape, status } = splitStatus(e.spec);
+        const note = [e.status_note, status].filter((t) => t && t.trim()).join(' ');
+        data = { spec: shape, breaking: exists && e.breaking === true };
+        if (note) statusNotes.push({ kind: 'note', key: statusNoteKey(e.key), data: { text: `${e.key}: ${note}`.slice(0, 600) }, source: 'inferred', evidence: String(e.evidence ?? '').slice(0, 300), agent: agentId });
         break;
       }
       case 'decision':
@@ -290,6 +313,16 @@ export function toOps(extracted: Extracted[], repo: Repo, agentId: string): NewO
     }
     if (Array.isArray(e.areas) && e.areas.length) data.areas = e.areas.filter((a) => typeof a === 'string').slice(0, 10);
     const existing = entries.get(entryId({ kind: e.kind, key: e.key }));
+    // The cross-member test: a NEW contract or decision must touch someone else's work.
+    if ((e.kind === 'contract' || e.kind === 'decision') && existing?.status !== 'open' && e.guards_shared !== true) {
+      reach ??= reachContext(repo, allOps, entries);
+      const r = teamReach(reach, { kind: e.kind, key: e.key, data, author: repo.memberId });
+      if (!r.passes) {
+        opts.onDrop?.(e, 'no other member works in its areas or mentions it');
+        statusNotes.length = statusNotesBefore;
+        continue;
+      }
+    }
     // A task someone else owns: record progress without stealing ownership.
     if (e.kind === 'task' && existing?.data.owner && !samePerson(existing.data.owner, repo.memberId)) delete data.owner;
     const unchanged = existing?.status === 'open' && Object.entries(data).every(([k, v]) => JSON.stringify(existing.data[k]) === JSON.stringify(v));
@@ -302,7 +335,7 @@ export function toOps(extracted: Extracted[], repo: Repo, agentId: string): NewO
     }
     if (ops.length >= MAX_OPS_PER_RUN) break;
   }
-  return ops;
+  return [...ops, ...statusNotes];
 }
 
 /** Commits from the last day, newest first, so the extractor can connect finished work to open tasks. */
@@ -416,7 +449,9 @@ async function extractOnce(repo: Repo, agent: string, session: string, transcrip
     log(repo, `extract ${agent}/${session} failed: ${(err as Error).message}`);
     throw err;
   }
-  const ops = toOps(extracted, repo, session);
+  const dropped: string[] = [];
+  const ops = toOps(extracted, repo, session, { onDrop: (e, why) => dropped.push(`${e.kind}:${e.key} (${why})`) });
+  if (dropped.length) log(repo, `extract ${agent}/${session}: kept out of the team plan: ${dropped.join('; ')}`);
   if (ops.length) writeOps(repo, ops);
   save(true);
   log(repo, `extract ${agent}/${session} via ${backend}: ${lines.length} lines → ${extracted.length} candidates → ${ops.length} ops in ${Date.now() - started}ms`);

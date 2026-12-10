@@ -70,7 +70,7 @@ describe('toOps', () => {
   it('drops low-confidence and incomplete candidates, tags the rest as inferred', () => {
     const ops = toOps(
       [
-        ex({ key: 'orm', text: 'Use Drizzle' }),
+        ex({ key: 'orm', text: 'Use Drizzle', guards_shared: true }),
         ex({ key: 'maybe', text: 'Perhaps Redis', confidence: 0.4 }),
         ex({ kind: 'contract', key: 'User', spec: null }),
         ex({ kind: 'task', key: 'auth', title: 'Auth API', status: 'doing', areas: ['src/api'] }),
@@ -108,7 +108,7 @@ describe('toOps replaces', () => {
 
   it('closes the entry an inferred change of direction replaces', () => {
     const ops = toOps(
-      [{ kind: 'decision', key: 'hosting-vercel', text: 'Deploy on Vercel', replaces: ['hosting-fly', 'unknown'], confidence: 0.9, evidence: 'moved to Vercel' } as Extracted],
+      [{ kind: 'decision', key: 'hosting-vercel', text: 'Deploy on Vercel', replaces: ['hosting-fly', 'unknown'], guards_shared: true, confidence: 0.9, evidence: 'moved to Vercel' } as Extracted],
       repo,
       's1',
     );

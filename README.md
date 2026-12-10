@@ -42,12 +42,32 @@ else needs to know or act on goes in: who is doing what, interfaces between peop
 decisions, and questions for the team. An agent's own progress goes on its task. In a repo where
 only one person has ever worked, hivemind tracks just task status.
 
+Contracts and decisions are a small, team-only set:
+
+- **A contract is a shape another member builds against**: a route and its body, a schema, an env
+  var or flag that more than one person's work reads, a data layout two people share. It holds the
+  shape only (names, fields, types, defaults, meaning). Where the work stands ("PR 123 merged",
+  "pending rollout", "local commit, not pushed") goes to the notebook as a `status-<key>` note.
+  Flags of one person's research scripts are not contracts.
+- **A decision is a rule other members must follow**: a library or architecture choice, a rule
+  protecting something everyone uses (a production device, a shared test box's network link, a
+  held-out data split, labelling rules). One person's experiment protocol, working preferences or
+  rules for their own agent are not decisions; they belong in that person's memory or notes.
+  Neither is anything the repo's `AGENTS.md`, `CLAUDE.md`, skills or READMEs already say.
+- **The cross-member test.** The extractor only infers a new contract or decision when it reaches
+  another member: another member committed to its areas in the last 60 days (matched by git author),
+  has an open task there, wrote to the entry, or names one of its identifiers (an env var, flag,
+  route or device id) in their own plan entries. Broad areas such as a top-level directory don't
+  count. A rule that guards something shared passes too. Everything else stays out of the plan
+  (`extract.log` lists what was kept out). Entries published on purpose with the MCP tools are not
+  gated, but they still count toward the budget below.
+
 ## Plan and notebook
 
 hivemind keeps two things apart:
 
 - **The plan**: goals, tasks, contracts, decisions, open questions. What the team agreed and is doing.
-- **The notebook**: status other people need, written on purpose (agents use `note_add`; the extractor never writes notes), expiring after 7 days: ("the lab box is busy until
+- **The notebook**: status other people need, written on purpose (agents use `note_add`; the extractor only writes the status it moves out of a contract), expiring after 7 days: ("the lab box is busy until
   14:00", "precision 0.82 on the eval set", "image built locally, not pushed"). Agents see the last
   24 hours of notes at session start and can search the rest with `notebook_get`.
 
@@ -59,13 +79,28 @@ cut off. Finished tasks and answered questions drop out of that view automatical
 
 Plans that only grow stop being read. hivemind keeps them current on its own:
 
-- **The extractor records less:** contracts are only interfaces other people's work depends on
-  (APIs, schemas, env vars, shared types), not component props or internal function signatures;
-  decisions are only project-wide rules. It also sees recent commits, so finished work gets marked done.
-- **A daily tidy** (on plans with 40+ open entries, at most once a day per repo, by whoever's agent is
-  active) closes what is superseded, duplicated or no longer true, marks tasks done that commits show
-  finished, and moves status-like decisions to the notebook. Every change records its reason, and the
-  run is logged in the notebook. Run it yourself with `hivemind tidy` (dry run) / `hivemind tidy --apply`.
+- **The extractor records less:** only contracts and decisions that pass the cross-member test
+  above, with status moved out of contract specs. It also sees recent commits, so finished work
+  gets marked done.
+- **A budget:** about 15 open contracts and 15 open decisions per repo (`HIVEMIND_PLAN_BUDGET` to
+  change it). Agents read every one of them at session start, so each one has to earn its place.
+- **A daily tidy** (at most once a day per repo, by whoever's agent is active, when the plan has 40+
+  open entries or contracts or decisions are over budget) closes what is superseded, duplicated or
+  no longer true; closes contracts and decisions that only concern one person's own work; closes
+  decisions the repo's `AGENTS.md`, `CLAUDE.md`, skills or READMEs already state, citing the file;
+  moves status out of contract specs and status-like decisions to the notebook; and marks tasks done
+  that commits show finished. If contracts or decisions are still over budget, it merges related
+  entries and closes the most stale and least shared until they fit. Every change records its
+  reason, and the run is logged in the notebook. Run it yourself with `hivemind tidy` (dry run,
+  ending with e.g. "Open contracts 46 → 15, decisions 67 → 15") / `hivemind tidy --apply`.
+- **Fewer entries, shown whole:** at session start an agent sees at most 8 contracts and 8
+  decisions, in full rather than cut to a line, ranked by how close their areas are to the agent's
+  directory and its open tasks. The rest are one `plan_get kind=…` away.
+- **A compact local cache:** `.git/hivemind/state.json` holds every op anyone wrote. Once a day the
+  daemon compacts it: entries finished more than 14 days ago keep only their final state (a closed
+  entry keeps its close op as a tombstone, so an older op that syncs late can't reopen it), expired
+  notes are dropped, and old evidence quotes are removed. Members' logs in git are never rewritten
+  by this, so sync is unaffected; `hivemind compact --dry-run` shows the saving.
 - **Tasks get concluded:** when an agent session ends, hivemind reads the end of its conversation and
   settles the tasks it worked on: done, todo (with what's left) or blocked. While a session runs,
   the extractor also checks its earlier tasks, so one it finished or moved on from doesn't stay "doing".
@@ -140,7 +175,8 @@ hivemind status       who's in the plan, last sync
 hivemind plan         print the shared plan
 hivemind open         live dashboard in your browser (and a form to add to the plan)
 hivemind review       check the plan for contradictions
-hivemind tidy         find finished, duplicate and outdated entries (--apply to clean up)
+hivemind tidy         find finished, duplicate, one-person and over-budget entries (--apply to clean up)
+hivemind compact      shrink the local plan cache (--dry-run to see the saving)
 hivemind add <goal|task|contract|decision|question> <key> <text> [--breaking]
 hivemind doctor       check that everything is wired up
 hivemind disable      turn hivemind off for this clone (hivemind enable to undo)

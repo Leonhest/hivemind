@@ -44,7 +44,7 @@ describe('tidy', () => {
     expect(String(byId.get('note:lab-busy')?.data.text)).toContain('Lab box busy until 14:00');
     expect(byId.has('question:colour')).toBe(false);
     expect(byId.has('question:colour-2')).toBe(true);
-    expect(String(byId.get('note:hivemind-tidy')?.data.text)).toMatch(/1 tasks marked done, 2 entries closed as obsolete or duplicate, 0 merged into related entries, 1 decisions moved/);
+    expect(String(byId.get('note:hivemind-tidy')?.data.text)).toMatch(/1 tasks marked done, 2 entries closed as obsolete or duplicate, 1 decisions moved/);
     const closed = reduce(readState(repo).ops).get('question:colour');
     expect(closed?.data.superseded_by).toBe('question:colour-2');
   });
@@ -83,7 +83,7 @@ describe('stale tasks and new contracts', () => {
   it('a brand-new contract can never be flagged breaking', () => {
     addTeammate(repo);
     const ex = (e: Partial<Extracted>) => ({ confidence: 0.9, evidence: 'q', ...e }) as Extracted;
-    const [fresh] = toOps([ex({ kind: 'contract', key: 'GET /api/new', spec: '{ ok }', breaking: true })], repo, 's');
+    const [fresh] = toOps([ex({ kind: 'contract', key: 'GET /api/new', spec: '{ ok }', breaking: true, guards_shared: true })], repo, 's');
     expect(fresh.data?.breaking).toBe(false);
     writeOps(repo, [{ kind: 'contract', key: 'GET /api/new', data: { spec: '{ ok }' } }]);
     const [change] = toOps([ex({ kind: 'contract', key: 'GET /api/new', spec: '{ ok, id }', breaking: true })], repo, 's');
